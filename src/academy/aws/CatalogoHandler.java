@@ -32,13 +32,20 @@ public final class CatalogoHandler {
 
     public Map<String, Object> handleRequest(Map<String, Object> evento) {
         String metodo = obtenerMetodo(evento);
-        if ("POST".equals(metodo)) {
-            return agregarProducto(evento);
-        }
-        if (!"GET".equals(metodo)) {
-            return respuesta(405, """
-                {"error":"Método no permitido"}
-                """.strip());
+
+        switch (metodo) {
+            case "POST":
+                return agregarProducto(evento);
+            case "PUT":
+                return actualizarProducto(evento);
+            case "DELETE":
+                return eliminarProducto(evento);
+            case "GET":
+                break;
+            default:
+                return respuesta(405, """
+            {"error":"Método no permitido"}
+            """.strip());
         }
 
         String id = null;
@@ -59,34 +66,35 @@ public final class CatalogoHandler {
         if (id == null) {
             try {
                 return respuesta(200, listarProductos());
-            } catch (IOException excepcion) {
-                return respuesta(500, errorJson(
-                        "No se pudo consultar el archivo de productos: "
-                                + excepcion.getMessage()
-                ));
+            } catch (IOException e) {
+                return respuesta(500,
+                        errorJson("Error al listar productos: " + e.getMessage()));
             }
         }
 
         if (!id.matches("[0-9]{1,10}")) {
             return respuesta(400, """
-            {"error":"El ID debe contener de 1 a 10 dígitos"}
-            """.strip());
+        {"error":"El ID debe contener de 1 a 10 dígitos"}
+        """.strip());
         }
 
-        String producto = PRODUCTOS.get(id);
-        if (producto == null) {
-            try {
-                producto = buscarProductoGuardado(id);
-            } catch (IOException excepcion) {
-                return respuesta(500, errorJson(
-                        "No se pudo consultar el archivo de productos: " + excepcion.getMessage()
-                ));
-            }
+        String producto;
+
+        try {
+            producto = buscarProductoGuardado(id);
+        } catch (IOException e) {
+            return respuesta(500,
+                    errorJson("Error consultando productos: " + e.getMessage()));
         }
+
+        if (producto == null) {
+            producto = PRODUCTOS.get(id);
+        }
+
         if (producto == null) {
             return respuesta(404, """
-                {"error":"Producto no encontrado"}
-                """.strip());
+        {"error":"Producto no encontrado"}
+        """.strip());
         }
 
         return respuesta(200, producto);
@@ -301,41 +309,160 @@ public final class CatalogoHandler {
     }
 
     private static String listarProductos() throws IOException {
+
         StringBuilder json = new StringBuilder("[");
         boolean primero = true;
 
         for (String producto : PRODUCTOS.values()) {
+
             if (!primero) {
                 json.append(",");
             }
-            json.append(producto.trim());
+
+            json.append(producto);
             primero = false;
         }
 
         Path archivo = archivoProductos();
-        if (Files.exists(archivo)) {
-            List<String> lineas = Files.readAllLines(
-                    archivo,
-                    StandardCharsets.UTF_8
-            );
 
-            for (String linea : lineas) {
+        if (Files.exists(archivo)) {
+
+            for (String linea : Files.readAllLines(
+                    archivo,
+                    StandardCharsets.UTF_8)) {
+
                 linea = linea.trim();
 
                 if (linea.isEmpty()) {
                     continue;
                 }
 
-                if (!primero) {
-                    json.append(",");
-                }
-
+                json.append(",");
                 json.append(linea);
-                primero = false;
             }
         }
 
         json.append("]");
+
         return json.toString();
+    }
+
+    private static synchronized Map<String, Object> actualizarProducto(
+            Map<String, Object> evento) {
+
+        String cuerpo = evento != null && evento.get("body") instanceof String body
+                ? body
+                : null;
+
+        if (cuerpo == null || cuerpo.isBlank()) {
+            return respuesta(400, """
+        {"error":"Debe enviar un JSON en el body"}
+        """.strip());
+        }
+
+        try {
+            Producto productoActualizado = parsearProducto(cuerpo);
+
+            Path archivo = archivoProductos();
+
+            if (!Files.exists(archivo)) {
+                return respuesta(404, """
+            {"error":"Producto no encontrado"}
+            """.strip());
+            }
+
+            List<String> lineas = Files.readAllLines(
+                    archivo,
+                    StandardCharsets.UTF_8);
+
+            boolean encontrado = false;
+
+            for (int i = 0; i < lineas.size(); i++) {
+                String linea = lineas.get(i);
+
+                if (productoActualizado.id()
+                        .equals(valorNumero(linea, "id"))) {
+
+                    lineas.set(i, productoActualizado.aJson());
+                    encontrado = true;
+                    break;
+                }
+            }
+
+            if (!encontrado) {
+                return respuesta(404, """
+            {"error":"Producto no encontrado"}
+            """.strip());
+            }
+
+            Files.write(
+                    archivo,
+                    lineas,
+                    StandardCharsets.UTF_8,
+                    StandardOpenOption.TRUNCATE_EXISTING);
+
+            return respuesta(200, productoActualizado.aJson());
+
+        } catch (Exception e) {
+            return respuesta(500, errorJson(e.getMessage()));
+        }
+    }
+
+    private static synchronized Map<String, Object> eliminarProducto(
+            Map<String, Object> evento) {
+
+        String id;
+
+        if (evento != null
+                && evento.get("pathParameters") instanceof Map<?, ?> parametros
+                && parametros.get("id") instanceof String idRuta) {
+            id = idRuta;
+        } else {
+            id = null;
+        }
+
+        if (id == null || !id.matches("[0-9]{1,10}")) {
+            return respuesta(400, """
+        {"error":"ID inválido"}
+        """.strip());
+        }
+
+        try {
+
+            Path archivo = archivoProductos();
+
+            if (!Files.exists(archivo)) {
+                return respuesta(404, """
+            {"error":"Producto no encontrado"}
+            """.strip());
+            }
+
+            List<String> lineas =
+                    Files.readAllLines(archivo, StandardCharsets.UTF_8);
+
+            boolean eliminado = lineas.removeIf(
+                    linea -> id.equals(valorNumero(linea, "id")));
+
+            if (!eliminado) {
+                return respuesta(404, """
+            {"error":"Producto no encontrado"}
+            """.strip());
+            }
+
+            Files.write(
+                    archivo,
+                    lineas,
+                    StandardCharsets.UTF_8,
+                    StandardOpenOption.TRUNCATE_EXISTING);
+
+            return respuesta(200, """
+        {"mensaje":"Producto eliminado"}
+        """.strip());
+
+        } catch (IOException e) {
+            return respuesta(
+                    500,
+                    errorJson("No se pudo eliminar: " + e.getMessage()));
+        }
     }
 }
