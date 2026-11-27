@@ -412,14 +412,32 @@ public final class CatalogoHandler {
     private static synchronized Map<String, Object> eliminarProducto(
             Map<String, Object> evento) {
 
-        String id;
+        String id = null;
 
-        if (evento != null
-                && evento.get("pathParameters") instanceof Map<?, ?> parametros
-                && parametros.get("id") instanceof String idRuta) {
-            id = idRuta;
-        } else {
-            id = null;
+        if (evento != null) {
+
+            if (evento.get("pathParameters") instanceof Map<?, ?> parametros
+                    && parametros.get("id") instanceof String idRuta) {
+                id = idRuta;
+            }
+
+            if (id == null
+                    && evento.get("queryStringParameters") instanceof Map<?, ?> consulta
+                    && consulta.get("id") instanceof String idConsulta) {
+                id = idConsulta;
+            }
+
+            if (id == null
+                    && evento.get("rawPath") instanceof String rawPath) {
+
+                String[] partes = rawPath.split("/");
+
+                String ultimo = partes[partes.length - 1];
+
+                if (ultimo.matches("[0-9]{1,10}")) {
+                    id = ultimo;
+                }
+            }
         }
 
         if (id == null || !id.matches("[0-9]{1,10}")) {
@@ -441,8 +459,11 @@ public final class CatalogoHandler {
             List<String> lineas =
                     Files.readAllLines(archivo, StandardCharsets.UTF_8);
 
+            final String idFinal = id;
+
             boolean eliminado = lineas.removeIf(
-                    linea -> id.equals(valorNumero(linea, "id")));
+                    linea -> idFinal.equals(valorNumero(linea, "id"))
+            );
 
             if (!eliminado) {
                 return respuesta(404, """
